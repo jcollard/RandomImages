@@ -47,8 +47,8 @@ window.addEventListener('storage', (e) => {
   if (e.key !== STORAGE_KEY) return;
   saved = loadSaved();
   persist();
-  renderPulled();
-  renderSaved();
+  syncKept($('pull-grid'));
+  if (!$('view-saved').hidden) renderSaved();
 });
 
 // ---------- Commons API ----------
@@ -92,32 +92,48 @@ function toRecord(page) {
   };
 }
 
-async function fetchRandomImages(count, onProgress) {
-  const found = new Map();
-  for (let round = 0; round < 15 && found.size < count; round++) {
-    const need = count - found.size;
-    // Over-ask a bit since some results are not images.
-    const batch = Math.min(50, Math.ceil(need * 1.5) + 3);
-    const data = await api({
-      action: 'query',
-      generator: 'random',
-      grnnamespace: '6',
-      grnlimit: String(batch),
-      prop: 'imageinfo',
-      iiprop: 'url|mime|size|extmetadata',
-      iiurlwidth: String(THUMB_WIDTH),
-      iiextmetadatafilter: 'Artist|LicenseShortName|LicenseUrl|ImageDescription',
-      // Queries with iiurlwidth are CDN-cached for an hour, which would make every
-      // "random" pull identical. A unique requestid gives each pull its own URL.
-      requestid: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
-    });
-    for (const page of (data.query && data.query.pages) || []) {
-      const rec = toRecord(page);
-      if (rec && !found.has(rec.title) && found.size < count) found.set(rec.title, rec);
+// Fetches `count` random images, calling onBatch(records) as each response
+// arrives so the grid can fill in progressively. A few small requests run in
+// parallel: the first tiles show up sooner than with one big request.
+async function fetchRandomImages(count, onBatch) {
+  const seen = new Set();
+  let total = 0;
+  let requests = 0;
+  const maxRequests = Math.ceil(count / 4) + 10;
+  const PARALLEL = 3;
+
+  async function worker() {
+    while (total < count && requests < maxRequests) {
+      requests++;
+      // Over-ask a bit since some results are PDFs, audio, etc.
+      const share = Math.ceil((count - total) / PARALLEL);
+      const data = await api({
+        action: 'query',
+        generator: 'random',
+        grnnamespace: '6',
+        grnlimit: String(Math.min(20, Math.ceil(share * 1.5) + 2)),
+        prop: 'imageinfo',
+        iiprop: 'url|mime|size|extmetadata',
+        iiurlwidth: String(THUMB_WIDTH),
+        iiextmetadatafilter: 'Artist|LicenseShortName|LicenseUrl|ImageDescription',
+        // Queries with iiurlwidth are CDN-cached for an hour, which would make every
+        // "random" pull identical. A unique requestid gives each pull its own URL.
+        requestid: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+      });
+      const batch = [];
+      for (const page of (data.query && data.query.pages) || []) {
+        const rec = toRecord(page);
+        if (rec && !seen.has(rec.title) && total < count) {
+          seen.add(rec.title);
+          total++;
+          batch.push(rec);
+        }
+      }
+      if (batch.length) onBatch(batch);
     }
-    onProgress(found.size);
   }
-  return [...found.values()];
+  await Promise.all(Array.from({ length: PARALLEL }, worker));
+  return total;
 }
 
 // Wikimedia only serves thumbnails at these widths, and throttles bulk downloads
@@ -167,8 +183,6 @@ async function resolveDownloadUrls(records, size) {
 
 // ---------- rendering ----------
 
-let pulled = [];
-
 function formatBytes(n) {
   if (!n) return '';
   const units = ['B', 'KB', 'MB', 'GB'];
@@ -184,9 +198,18 @@ function el(tag, props = {}, ...children) {
   return node;
 }
 
+// Tiles are sized from the image's known aspect ratio before it loads, so the
+// layout never jumps. Extreme panoramas/strips are clamped (and cropped to fit).
+function aspectOf(rec) {
+  if (!rec.width || !rec.height) return 4 / 3;
+  return Math.min(2.5, Math.max(0.5, rec.width / rec.height));
+}
+
 function card(rec, isKept, onToggle) {
   const box = el('input', { type: 'checkbox', checked: isKept });
   const root = el('div', { className: 'card' + (isKept ? ' kept' : '') });
+  root.dataset.title = rec.title;
+  root.style.setProperty('--ar', aspectOf(rec).toFixed(4));
 
   const setKept = (v) => {
     box.checked = v;
@@ -194,35 +217,49 @@ function card(rec, isKept, onToggle) {
     onToggle(v);
   };
   box.addEventListener('change', () => setKept(box.checked));
+  // Clicking anywhere on the tile toggles, except the link and the checkbox label.
+  root.addEventListener('click', (e) => {
+    if (!e.target.closest('a, label')) setKept(!box.checked);
+  });
 
-  const img = el('img', { src: rec.thumbUrl, alt: rec.title, loading: 'lazy' });
-  const thumb = el('div', { className: 'thumb', title: 'Click to keep / unkeep' }, img);
-  thumb.addEventListener('click', () => setKept(!box.checked));
+  const img = el('img', { alt: rec.title, loading: 'lazy', decoding: 'async' });
+  img.addEventListener('load', () => root.classList.add('loaded'));
+  img.addEventListener('error', () => root.classList.add('loaded', 'broken'));
+  img.src = rec.thumbUrl;
 
   const name = rec.title.replace(/^File:/, '');
-  const link = el('a', { href: rec.pageUrl, target: '_blank', rel: 'noopener', textContent: name });
-  const sub = [
-    rec.width && `${rec.width}×${rec.height}`,
-    formatBytes(rec.bytes),
-    rec.license,
-  ].filter(Boolean).join(' · ');
+  const dims = rec.width ? `${rec.width}×${rec.height}` : '';
+  const sub = [rec.artist && `by ${rec.artist}`, rec.license, dims].filter(Boolean).join(' · ');
+  root.title = [name, sub, formatBytes(rec.bytes)].filter(Boolean).join('\n');
 
   root.append(
-    thumb,
-    el('div', { className: 'meta' },
-      el('div', { className: 'title' }, link),
-      rec.artist ? el('div', { className: 'sub', textContent: `by ${rec.artist}` }) : null,
+    img,
+    el('label', { className: 'keep' }, box, el('span', { textContent: 'Keep' })),
+    el('div', { className: 'caption' },
+      el('a', { className: 'name', href: rec.pageUrl, target: '_blank', rel: 'noopener', textContent: name }),
       el('div', { className: 'sub', textContent: sub }),
-      el('label', { className: 'keep' }, box, 'Keep'),
     ),
   );
   return root;
 }
 
-function renderPulled() {
+const toggleFor = (rec) => (v) => (v ? keep(rec) : unkeep(rec.title));
+
+// Update checkboxes in place (no re-render, so no flicker).
+function syncKept(grid) {
   const titles = savedTitles();
-  $('pull-grid').replaceChildren(...pulled.map((rec) =>
-    card(rec, titles.has(rec.title), (v) => (v ? keep(rec) : unkeep(rec.title)))));
+  for (const c of grid.querySelectorAll('.card')) {
+    const v = titles.has(c.dataset.title);
+    c.classList.toggle('kept', v);
+    c.querySelector('input').checked = v;
+  }
+}
+
+function appendPulled(records, replace) {
+  const titles = savedTitles();
+  const cards = records.map((rec) => card(rec, titles.has(rec.title), toggleFor(rec)));
+  if (replace) $('pull-grid').replaceChildren(...cards);
+  else $('pull-grid').append(...cards);
 }
 
 function renderSaved() {
@@ -233,9 +270,9 @@ function renderSaved() {
     return;
   }
   $('saved-status').textContent = '';
-  // Newest first. Unticking removes on the next render, so a misclick can be undone.
-  grid.replaceChildren(...[...saved].reverse().map((rec) =>
-    card(rec, true, (v) => (v ? keep(rec) : unkeep(rec.title)))));
+  // Newest first. Unticking dims the tile; it disappears next time this tab opens,
+  // so a misclick can be undone.
+  grid.replaceChildren(...[...saved].reverse().map((rec) => card(rec, true, toggleFor(rec))));
 }
 
 function showView(name) {
@@ -243,7 +280,7 @@ function showView(name) {
   $('view-pull').hidden = name !== 'pull';
   $('view-saved').hidden = name !== 'saved';
   if (name === 'saved') renderSaved();
-  else renderPulled();
+  else syncKept($('pull-grid'));
 }
 
 // ---------- downloads ----------
@@ -379,12 +416,17 @@ $('pull-form').addEventListener('submit', async (e) => {
   const status = $('pull-status');
   btn.disabled = true;
   status.textContent = 'Fetching…';
+  // Old results stay on screen until the first new batch arrives (no blank flash).
+  let shown = 0;
   try {
-    pulled = await fetchRandomImages(count, (n) => (status.textContent = `Fetching… ${n} / ${count}`));
-    status.textContent = pulled.length < count
-      ? `Got ${pulled.length} images (fewer than asked; try again for more).`
-      : `${pulled.length} random images.`;
-    renderPulled();
+    const got = await fetchRandomImages(count, (batch) => {
+      appendPulled(batch, shown === 0);
+      shown += batch.length;
+      status.textContent = `Fetching… ${shown} / ${count}`;
+    });
+    status.textContent = got < count
+      ? `Got ${got} images (fewer than asked; try again for more).`
+      : `${got} random images. Click an image to keep it.`;
   } catch (err) {
     status.textContent = `Could not fetch images: ${err.message}`;
   } finally {
