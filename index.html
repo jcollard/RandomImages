@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Random Images from Wikimedia Commons</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>Random Images</h1>
+    <nav>
+      <button class="tab active" data-view="pull">Pull</button>
+      <button class="tab" data-view="saved">Saved (<span id="saved-count">0</span>)</button>
+    </nav>
+  </header>
+
+  <main>
+    <section id="view-pull" class="view">
+      <form id="pull-form" class="toolbar">
+        <label>Number of images
+          <input id="pull-count" type="number" min="1" max="200" value="25">
+        </label>
+        <button type="submit" id="pull-btn">Pull images</button>
+        <span class="hint">Tick an image to keep it. Kept images are saved in this browser.</span>
+      </form>
+      <p id="pull-status" class="status"></p>
+      <div id="pull-grid" class="grid"></div>
+    </section>
+
+    <section id="view-saved" class="view" hidden>
+      <div class="toolbar">
+        <label>Download size
+          <select id="dl-size">
+            <option value="1280">Max 1280px wide</option>
+            <option value="1920" selected>Max 1920px wide</option>
+            <option value="3840">Max 3840px wide</option>
+            <option value="original">Original files (can be very large)</option>
+          </select>
+        </label>
+        <button id="dl-zip">Download all (.zip)</button>
+        <button id="dl-csv" class="secondary">Download sheet (.csv)</button>
+        <span class="spacer"></span>
+        <button id="export-json" class="secondary">Export list</button>
+        <label class="button secondary">Import list
+          <input id="import-json" type="file" accept="application/json" hidden>
+        </label>
+        <button id="clear-saved" class="danger">Clear all</button>
+      </div>
+      <p id="saved-status" class="status"></p>
+      <div id="saved-grid" class="grid"></div>
+    </section>
+  </main>
+
+  <footer>
+    Images come from <a href="https://commons.wikimedia.org/">Wikimedia Commons</a>.
+    Each file has its own author and license; the downloaded sheet lists them so you can credit them properly.
+    Random files are unfiltered and may include anything on Commons.
+  </footer>
+
+  <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"
+          integrity="sha384-+mbV2IY1Zk/X1p/nWllGySJSUN8uMs+gUAN10Or95UBH0fpj6GfKgPmgC5EXieXG"
+          crossorigin="anonymous"></script>
+  <script src="app.js"></script>
+</body>
+</html>
